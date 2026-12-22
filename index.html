@@ -594,22 +594,72 @@ function ik(bx, by, tx, ty, l1, l2, sg) {
   return [bx, by, bx + Math.cos(ang) * l1, by + Math.sin(ang) * l1, bx + Math.cos(a) * d, by + Math.sin(a) * d];
 }
 function line(g, x1, y1, x2, y2) { g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); }
-function bone(g, x1, y1, x2, y2, r, body) {
-  g.lineCap = "round";
-  g.strokeStyle = "#07090d"; g.lineWidth = 2 * r + 3.5; line(g, x1, y1, x2, y2);
-  g.strokeStyle = body; g.lineWidth = 2 * r; line(g, x1, y1, x2, y2);
-  const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1, nx = -dy / L * r * .42, ny = dx / L * r * .42;
-  const sx = nx < 0 ? 1 : -1; // 光從左上方來
-  g.strokeStyle = "rgba(196,208,226,.5)"; g.lineWidth = r * .42;
-  line(g, x1 + nx * sx, y1 + ny * sx, x2 + nx * sx, y2 + ny * sx);
+
+/* 寫實金屬材質：顏色會微微帶到鏡頭畫面的環境光 */
+let envCol = [120, 120, 126];
+const LIGHT = { x: -0.62, y: -0.78 }; // 光源方向（左上）
+const mixc = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k);
+const rgb = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+const mul = (c, k) => c.map(v => Math.min(255, v * k));
+function steel(k) {
+  const e = envCol;
+  return {
+    dark: rgb(mul(mixc([12, 13, 16], e, .06), k)),
+    mid: rgb(mul(mixc([58, 62, 69], e, .14), k)),
+    lite: rgb(mul(mixc([138, 145, 155], e, .22), k)),
+    spec: rgb(mixc([246, 248, 252], e, .15)),
+    rim: rgb(mul(mixc([96, 104, 116], e, .35), k)),
+    line: rgb(mul([6, 7, 9], 1), .95)
+  };
 }
-function drawFinger(g, p, r, body, glow) {
-  bone(g, p[0], p[1], p[2], p[3], r, body);
-  bone(g, p[2], p[3], p[4], p[5], r * .92, body);
-  g.strokeStyle = "#11151c"; g.lineWidth = 1.6;
-  g.beginPath(); g.arc(p[2], p[3], r * .86, 0, 6.283); g.stroke();
-  g.strokeStyle = `rgba(80,230,255,${0.25 + glow * 0.6})`; g.lineWidth = 1.6;
-  g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(p[2], p[3]); g.lineTo(p[4], p[5]); g.stroke();
+function sphere(g, x, y, r, P, out = true) {
+  if (out) { g.fillStyle = P.line; g.beginPath(); g.arc(x, y, r + 1.6, 0, 6.283); g.fill(); }
+  const gr = g.createRadialGradient(x + LIGHT.x * r * .45, y + LIGHT.y * r * .45, r * .05, x, y, r);
+  gr.addColorStop(0, P.spec); gr.addColorStop(.22, P.lite); gr.addColorStop(.62, P.mid); gr.addColorStop(.9, P.dark); gr.addColorStop(1, P.rim);
+  g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, 6.283); g.fill();
+}
+function cyl(g, x1, y1, x2, y2, r1, r2, P, bands) {
+  const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L;
+  let nx = -uy, ny = ux;
+  if (nx * LIGHT.x + ny * LIGHT.y < 0) { nx = -nx; ny = -ny; }
+  const poly = (o) => {
+    g.beginPath();
+    g.moveTo(x1 + nx * (r1 + o), y1 + ny * (r1 + o)); g.lineTo(x2 + nx * (r2 + o), y2 + ny * (r2 + o));
+    g.lineTo(x2 - nx * (r2 + o), y2 - ny * (r2 + o)); g.lineTo(x1 - nx * (r1 + o), y1 - ny * (r1 + o)); g.closePath();
+  };
+  // 外框
+  g.fillStyle = P.line; poly(1.6); g.fill();
+  // 圓柱明暗
+  const r = Math.max(r1, r2), cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
+  const gr = g.createLinearGradient(cx + nx * r, cy + ny * r, cx - nx * r, cy - ny * r);
+  gr.addColorStop(0, P.rim); gr.addColorStop(.1, P.lite); gr.addColorStop(.24, P.spec); gr.addColorStop(.36, P.lite);
+  gr.addColorStop(.62, P.mid); gr.addColorStop(.88, P.dark); gr.addColorStop(1, P.rim);
+  g.fillStyle = gr; poly(0); g.fill();
+  // 關節處陰影
+  const ao = g.createLinearGradient(x1, y1, x2, y2);
+  ao.addColorStop(0, "rgba(0,0,0,.5)"); ao.addColorStop(.22, "rgba(0,0,0,0)"); ao.addColorStop(.78, "rgba(0,0,0,0)"); ao.addColorStop(1, "rgba(0,0,0,.4)");
+  g.fillStyle = ao; poly(0); g.fill();
+  // 護甲接縫（斜面）
+  for (const t of (bands || [])) {
+    const px = x1 + dx * t, py = y1 + dy * t, rr = lerp(r1, r2, t);
+    g.lineWidth = 1.8; g.strokeStyle = "rgba(0,0,0,.75)";
+    line(g, px + nx * rr, py + ny * rr, px - nx * rr, py - ny * rr);
+    g.lineWidth = 1; g.strokeStyle = "rgba(255,255,255,.28)";
+    line(g, px + nx * rr + ux * 1.6, py + ny * rr + uy * 1.6, px - nx * rr + ux * 1.6, py - ny * rr + uy * 1.6);
+  }
+}
+function drawFinger(g, p, r, k) {
+  const P = steel(k);
+  cyl(g, p[0], p[1], p[2], p[3], r, r * .93, P, [.45]);
+  cyl(g, p[2], p[3], p[4], p[5], r * .9, r * .8, P, [.5]);
+  sphere(g, p[2], p[3], r * .97, P);
+  sphere(g, p[4], p[5], r * .8, P);
+}
+function rivet(g, x, y, r, P) { sphere(g, x, y, r, P, false); g.strokeStyle = "rgba(0,0,0,.6)"; g.lineWidth = .8; g.beginPath(); g.arc(x, y, r, 0, 6.283); g.stroke(); }
+function bevel(g, pts, close) {
+  const path = () => { g.beginPath(); g.moveTo(pts[0][0], pts[0][1]); for (const q of pts.slice(1)) g.lineTo(q[0], q[1]); if (close) g.closePath(); };
+  g.lineWidth = 2.2; g.strokeStyle = "rgba(0,0,0,.7)"; path(); g.stroke();
+  g.save(); g.translate(.9, 1.3); g.lineWidth = 1; g.strokeStyle = "rgba(255,255,255,.22)"; path(); g.stroke(); g.restore();
 }
 function mixPose(A, B, k) {
   const o = {};
@@ -618,7 +668,6 @@ function mixPose(A, B, k) {
 }
 let snapPt = { x: 0, y: 0 };
 function drawGlove(g, st) {
-  // st: raise 0..1, pre 0..1, snap 0..1, charge 0..1, recoil
   const s = S;
   const ax = W - 92 * s, ay = H - 150 * s + (1 - st.raise) * 230 * s;
   g.save();
@@ -630,62 +679,128 @@ function drawGlove(g, st) {
   if (st.snap > 0) pose = mixPose(POSE.pre, POSE.post, st.snap);
   const P2 = {};
   for (const n in FING) P2[n] = fpts(FING[n], pose[n]);
-  // 拇指目標
   const tIdle = POSE.idle.thumb, tPre = [P2.middle[4] + 2, P2.middle[5] + 4], tPost = POSE.post.thumb;
   let tg = [lerp(tIdle[0], tPre[0], st.pre), lerp(tIdle[1], tPre[1], st.pre)];
   if (st.snap > 0) tg = [lerp(tPre[0], tPost[0], st.snap), lerp(tPre[1], tPost[1], st.snap)];
   const th = ik(-54, -4, tg[0], tg[1], 56, 50, -1);
-  const glow = clamp(0.3 + st.charge * 0.7 + st.flash, 0, 1);
+  const glow = clamp(st.charge * 0.9 + st.flash, 0, 1);
+  const P = steel(1), Pb = steel(.72);
 
-  // 前臂護甲
-  let gr = g.createLinearGradient(-50, 0, 50, 0);
-  gr.addColorStop(0, "#4a5263"); gr.addColorStop(.45, "#2e343f"); gr.addColorStop(1, "#1a1e25");
-  g.fillStyle = gr; g.strokeStyle = "#07090d"; g.lineWidth = 3;
-  g.beginPath(); g.moveTo(-38, 70); g.lineTo(34, 70); g.lineTo(52, 340); g.lineTo(-56, 340); g.closePath(); g.fill(); g.stroke();
-  g.strokeStyle = "#11151c"; g.lineWidth = 2;
-  for (const y of [140, 210, 280]) line(g, -40 - (y - 70) * .06, y, 38 + (y - 70) * .06, y);
-  g.strokeStyle = `rgba(80,230,255,${0.2 + glow * 0.5})`; g.lineWidth = 2;
-  line(g, -4, 92, -6, 340);
+  // 落在畫面上的柔和陰影
+  const sh = g.createRadialGradient(20, 40, 20, 20, 40, 190);
+  sh.addColorStop(0, "rgba(0,0,0,.38)"); sh.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = sh; g.fillRect(-200, -160, 420, 520);
 
-  drawFinger(g, P2.pinky, FING.pinky.r, "#2c323d", glow * .6);
-  drawFinger(g, P2.ring, FING.ring.r, "#353c48", glow * .7);
+  // 前臂護甲（帶縱向凹槽）
+  const arm = [[-38, 72], [34, 72], [56, 340], [-60, 340]];
+  g.fillStyle = P.line; g.beginPath(); arm.forEach((q, i) => g[i ? "lineTo" : "moveTo"](q[0] + (i % 3 ? 1.6 : -1.6), q[1])); g.closePath(); g.fill();
+  let gr = g.createLinearGradient(-60, 0, 56, 0);
+  gr.addColorStop(0, P.rim); gr.addColorStop(.08, P.lite); gr.addColorStop(.2, P.spec); gr.addColorStop(.34, P.lite);
+  gr.addColorStop(.6, P.mid); gr.addColorStop(.9, P.dark); gr.addColorStop(1, P.rim);
+  g.fillStyle = gr; g.beginPath(); arm.forEach((q, i) => g[i ? "lineTo" : "moveTo"](q[0], q[1])); g.closePath(); g.fill();
+  for (const x of [-30, -14, 2, 18]) bevel(g, [[x, 100], [x * 1.25, 340]]);
+  bevel(g, [[-42, 150], [40, 150]]);
+  const ao = g.createLinearGradient(0, 72, 0, 130);
+  ao.addColorStop(0, "rgba(0,0,0,.55)"); ao.addColorStop(1, "rgba(0,0,0,0)");
+  g.save(); g.beginPath(); arm.forEach((q, i) => g[i ? "lineTo" : "moveTo"](q[0], q[1])); g.closePath(); g.clip();
+  g.fillStyle = ao; g.fillRect(-60, 72, 120, 60); g.restore();
 
-  // 手背
-  gr = g.createLinearGradient(-62, -60, 46, 70);
-  gr.addColorStop(0, "#6b7689"); gr.addColorStop(.5, "#424a58"); gr.addColorStop(1, "#22272f");
-  g.fillStyle = gr; g.strokeStyle = "#07090d"; g.lineWidth = 3.5;
-  g.beginPath();
-  g.moveTo(-50, -62); g.quadraticCurveTo(-10, -76, 28, -56); g.lineTo(44, 10);
-  g.quadraticCurveTo(48, 60, 30, 80); g.lineTo(-36, 80);
-  g.quadraticCurveTo(-60, 42, -63, 0); g.quadraticCurveTo(-66, -40, -50, -62); g.closePath();
-  g.fill(); g.stroke();
-  g.strokeStyle = "#151a22"; g.lineWidth = 2;
-  line(g, -56, -30, 38, -22); line(g, -60, 44, 44, 50);
+  drawFinger(g, P2.pinky, FING.pinky.r, .62);
+  drawFinger(g, P2.ring, FING.ring.r, .75);
+
+  // 手背主甲板
+  const palm = () => {
+    g.beginPath();
+    g.moveTo(-50, -62); g.quadraticCurveTo(-10, -76, 28, -56); g.lineTo(44, 10);
+    g.quadraticCurveTo(48, 60, 30, 82); g.lineTo(-36, 82);
+    g.quadraticCurveTo(-60, 42, -63, 0); g.quadraticCurveTo(-66, -40, -50, -62); g.closePath();
+  };
+  g.save(); g.lineWidth = 3.4; g.strokeStyle = P.line; palm(); g.stroke(); g.restore();
+  gr = g.createLinearGradient(-66, -40, 48, 60);
+  gr.addColorStop(0, P.lite); gr.addColorStop(.25, P.mid); gr.addColorStop(.7, P.dark); gr.addColorStop(1, P.rim);
+  g.fillStyle = gr; palm(); g.fill();
+  g.save(); palm(); g.clip();
+  let hl = g.createRadialGradient(-34, -26, 2, -34, -26, 58);
+  hl.addColorStop(0, P.spec); hl.addColorStop(.25, "rgba(255,255,255,.25)"); hl.addColorStop(1, "rgba(255,255,255,0)");
+  g.globalAlpha = .55; g.fillStyle = hl; g.fillRect(-70, -80, 120, 170); g.globalAlpha = 1;
+  // 指根陰影
+  const top = g.createLinearGradient(0, -74, 0, -40);
+  top.addColorStop(0, "rgba(0,0,0,.6)"); top.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = top; g.fillRect(-70, -80, 120, 40);
+  // 刮痕
+  g.strokeStyle = "rgba(255,255,255,.13)"; g.lineWidth = .7;
+  for (let i = 0; i < 14; i++) {
+    const a = hash(i, 3, 7) * 100 - 55, b = hash(i, 5, 7) * 120 - 50, l = 6 + hash(i, 9, 7) * 14;
+    line(g, a, b, a + l * .9, b + l * .3);
+  }
+  g.restore();
+  // 指節護板
+  const kp = [[-54, -58], [-12, -70], [26, -54], [30, -36], [-10, -48], [-56, -36]];
+  g.fillStyle = P.line; g.beginPath(); kp.forEach((q, i) => g[i ? "lineTo" : "moveTo"](q[0], q[1] - 1.5)); g.closePath(); g.fill();
+  gr = g.createLinearGradient(0, -70, 0, -36);
+  gr.addColorStop(0, P.spec); gr.addColorStop(.3, P.lite); gr.addColorStop(1, P.dark);
+  g.fillStyle = gr; g.beginPath(); kp.forEach((q, i) => g[i ? "lineTo" : "moveTo"](q[0], q[1])); g.closePath(); g.fill();
+  bevel(g, kp, true);
+  for (const [x, y] of [[-46, -46], [-12, -56], [20, -44]]) rivet(g, x, y, 2.6, P);
+  // 甲板分割線
+  bevel(g, [[-60, 4], [-20, -8], [42, 2]]);
+  bevel(g, [[-58, 46], [44, 52]]);
+  bevel(g, [[-20, -8], [-24, 46]]);
+  // 中央凹陷的六角飾板（蓄力時透出微光）
+  const cx = -6, cy = 18, R = 14;
+  const hex = (rr) => { g.beginPath(); for (let k = 0; k < 6; k++) { const a = k * Math.PI / 3 + Math.PI / 6; g[k ? "lineTo" : "moveTo"](cx + Math.cos(a) * rr, cy + Math.sin(a) * rr); } g.closePath(); };
+  hex(R + 2); g.fillStyle = P.line; g.fill();
+  gr = g.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
+  gr.addColorStop(0, P.dark); gr.addColorStop(.6, P.mid); gr.addColorStop(1, P.lite);
+  hex(R); g.fillStyle = gr; g.fill();
+  if (glow > 0.01) {
+    g.save(); g.globalCompositeOperation = "lighter";
+    const gg = g.createRadialGradient(cx, cy, 0, cx, cy, R * 2.4);
+    gg.addColorStop(0, `rgba(255,236,200,${glow})`); gg.addColorStop(.3, `rgba(255,150,60,${glow * .6})`); gg.addColorStop(1, "rgba(255,90,20,0)");
+    g.fillStyle = gg; g.beginPath(); g.arc(cx, cy, R * 2.4, 0, 6.283); g.fill(); g.restore();
+  }
+  hex(R * .55); g.fillStyle = P.line; g.fill();
+  for (let k = 0; k < 6; k++) { const a = k * Math.PI / 3 + Math.PI / 6; rivet(g, cx + Math.cos(a) * (R - 3.5), cy + Math.sin(a) * (R - 3.5), 1.4, P); }
+
   // 腕環
-  g.fillStyle = "#1c2129"; g.strokeStyle = "#07090d"; g.lineWidth = 3;
-  g.beginPath(); g.roundRect ? g.roundRect(-46, 70, 90, 22, 6) : g.rect(-46, 70, 90, 22); g.fill(); g.stroke();
-  g.fillStyle = "#8b96a8";
-  for (const x of [-32, -8, 16, 34]) { g.beginPath(); g.arc(x, 81, 2.6, 0, 6.283); g.fill(); }
-  // 能量核心（六角形）
-  const cx = -8, cy = 12, R = 15 + st.charge * 3;
-  g.save();
-  g.shadowColor = `rgba(90,235,255,${glow})`; g.shadowBlur = 10 + glow * 30;
-  const cg = g.createRadialGradient(cx, cy, 1, cx, cy, R);
-  cg.addColorStop(0, "#ffffff"); cg.addColorStop(.35, `rgba(140,245,255,${.6 + glow * .4})`); cg.addColorStop(1, `rgba(20,120,160,${.7})`);
-  g.fillStyle = cg; g.beginPath();
-  for (let k = 0; k < 6; k++) { const a = k * Math.PI / 3 + Math.PI / 6; g[k ? "lineTo" : "moveTo"](cx + Math.cos(a) * R, cy + Math.sin(a) * R); }
-  g.closePath(); g.fill(); g.restore();
-  g.strokeStyle = "#07090d"; g.lineWidth = 2.5; g.stroke();
-  g.strokeStyle = `rgba(80,230,255,${0.25 + glow * 0.6})`; g.lineWidth = 1.8;
-  for (const n of ["index", "middle", "ring"]) line(g, cx, cy, FING[n].b[0] * .8, FING[n].b[1] * .8);
+  g.fillStyle = P.line; g.beginPath(); g.roundRect ? g.roundRect(-48, 68, 94, 26, 7) : g.rect(-48, 68, 94, 26); g.fill();
+  gr = g.createLinearGradient(0, 70, 0, 92);
+  gr.addColorStop(0, P.spec); gr.addColorStop(.25, P.lite); gr.addColorStop(.6, P.mid); gr.addColorStop(1, P.dark);
+  g.fillStyle = gr; g.beginPath(); g.roundRect ? g.roundRect(-46, 70, 90, 22, 6) : g.rect(-46, 70, 90, 22); g.fill();
+  for (const x of [-34, -12, 10, 32]) rivet(g, x, 81, 2.8, P);
 
-  drawFinger(g, P2.middle, FING.middle.r, "#4b5465", glow);
-  drawFinger(g, P2.index, FING.index.r, "#566072", glow);
-  drawFinger(g, th, 13, "#5e687b", glow);
+  drawFinger(g, P2.middle, FING.middle.r, .92);
+  drawFinger(g, P2.index, FING.index.r, 1);
+  // 拇指：根部肌肉護甲 + 兩節
+  sphere(g, -54, -2, 17, P);
+  const PT = steel(1.05);
+  cyl(g, th[0], th[1], th[2], th[3], 14, 12.5, PT, [.5]);
+  cyl(g, th[2], th[3], th[4], th[5], 12, 10.5, PT, [.55]);
+  sphere(g, th[2], th[3], 12.8, PT);
+  sphere(g, th[4], th[5], 10.5, PT);
+
+  // 彈指瞬間的火花
+  if (st.flash > 0) {
+    g.save(); g.globalCompositeOperation = "lighter";
+    const fr = 30 * (1.2 - st.flash);
+    const sp = g.createRadialGradient(tPre[0], tPre[1], 0, tPre[0], tPre[1], fr);
+    sp.addColorStop(0, `rgba(255,255,255,${st.flash})`); sp.addColorStop(.4, `rgba(255,200,140,${st.flash * .6})`); sp.addColorStop(1, "rgba(255,120,40,0)");
+    g.fillStyle = sp; g.beginPath(); g.arc(tPre[0], tPre[1], fr, 0, 6.283); g.fill(); g.restore();
+  }
 
   const m = g.getTransform(), q = m.transformPoint(new DOMPoint(tPre[0], tPre[1]));
   snapPt = { x: q.x, y: q.y };
   g.restore();
+}
+function sampleEnv() {
+  if (!sampleEnv.c) { sampleEnv.c = mk(4, 4); sampleEnv.x = sampleEnv.c.getContext("2d", { willReadFrequently: true }); }
+  try {
+    sampleEnv.x.drawImage(cam, 0, 0, 4, 4);
+    const d = sampleEnv.x.getImageData(0, 0, 4, 4).data; let r = 0, gg = 0, b = 0;
+    for (let i = 0; i < d.length; i += 4) { r += d[i]; gg += d[i + 1]; b += d[i + 2]; }
+    const n = d.length / 4;
+    envCol = mixc(envCol, [r / n, gg / n, b / n], .3);
+  } catch (e) {}
 }
 
 /* ---------------- 字幕與特效 ---------------- */
@@ -865,6 +980,7 @@ function frame() {
     ctx.translate((Math.random() - .5) * k, (Math.random() - .5) * k);
   }
   drawCam(ctx, W, H);
+  if (fc % 15 === 1) sampleEnv();
   if (hasMask && fc % 2 === 0) updatePlate();
   if (erased && hasMask) {
     if (fc % 6 === 0) fillHoles();
