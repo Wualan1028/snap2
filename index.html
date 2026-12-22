@@ -220,45 +220,53 @@ async function getBuiltin(i) {
   bcache[i] = { b: trimSilence(await decode(u.buffer)), raw: true };
   return bcache[i];
 }
+let snapVerb = null;
+function verb(a) { // 小空間殘響（空腔感）
+  if (snapVerb) return snapVerb;
+  const len = Math.floor(a.sampleRate * 1.1), b = a.createBuffer(2, len, a.sampleRate);
+  for (let c = 0; c < 2; c++) {
+    const d = b.getChannelData(c);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3.2);
+  }
+  snapVerb = a.createConvolver(); snapVerb.buffer = b;
+  const vg = a.createGain(); vg.gain.value = .55; snapVerb.connect(vg); vg.connect(master);
+  return snapVerb;
+}
 function snapSound() {
   const a = ac(), t = a.currentTime;
-  // 響指專用：壓縮器讓聲音大聲但不破音
   const comp = a.createDynamicsCompressor();
-  comp.threshold.value = -18; comp.knee.value = 6; comp.ratio.value = 8; comp.attack.value = 0.001; comp.release.value = 0.15;
-  const out = a.createGain(); out.gain.value = 2.2;
-  comp.connect(out); out.connect(master);
-  // 1. 尖銳的「啪」：高頻噪音爆發
-  const n = a.createBufferSource(); n.buffer = noiseBuf(0.3);
-  const hp = a.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 1800;
-  const pk = a.createBiquadFilter(); pk.type = "peaking"; pk.frequency.value = 3200; pk.Q.value = 1.2; pk.gain.value = 10;
+  comp.threshold.value = -16; comp.knee.value = 4; comp.ratio.value = 10; comp.attack.value = 0.0015; comp.release.value = 0.2;
+  const out = a.createGain(); out.gain.value = 2.4;
+  comp.connect(out); out.connect(master); out.connect(verb(a));
+  // 1. 金屬碰撞的瞬間「鏘」：短促高頻
+  const n = a.createBufferSource(); n.buffer = noiseBuf(0.08);
+  const hp = a.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 2500;
   const g = a.createGain();
-  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(3.2, t + 0.002);
-  g.gain.exponentialRampToValueAtTime(0.25, t + 0.03); g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
-  n.connect(hp); hp.connect(pk); pk.connect(g); g.connect(comp); n.start(t);
-  // 2. 中頻的手指拍擊「肉感」
-  const n2 = a.createBufferSource(); n2.buffer = noiseBuf(0.12);
-  const bp = a.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = 900; bp.Q.value = 1.4;
-  const g2 = a.createGain();
-  g2.gain.setValueAtTime(0, t); g2.gain.linearRampToValueAtTime(2.2, t + 0.002); g2.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
-  n2.connect(bp); bp.connect(g2); g2.connect(comp); n2.start(t);
-  // 3. 金屬殘響（手套的鏗鏘感）
-  for (const [f, v, d] of [[2350, 0.35, 0.9], [3710, 0.22, 0.7], [5230, 0.14, 0.5]]) {
-    const o = a.createOscillator(); o.type = "sine"; o.frequency.value = f;
-    const og = a.createGain();
-    og.gain.setValueAtTime(0, t); og.gain.linearRampToValueAtTime(v, t + 0.004); og.gain.exponentialRampToValueAtTime(0.001, t + d);
-    o.connect(og); og.connect(comp); o.start(t); o.stop(t + d + 0.05);
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(2.6, t + 0.001); g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+  n.connect(hp); hp.connect(g); g.connect(comp); n.start(t);
+  // 2. 空心腔體的「咚」：共振很強的帶通噪音（像敲空心金屬管）
+  for (const [f, q, v, d] of [[420, 18, 3.2, 0.35], [690, 22, 2.2, 0.28], [1150, 25, 1.4, 0.22]]) {
+    const nn = a.createBufferSource(); nn.buffer = noiseBuf(0.05);
+    const bp = a.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = f; bp.Q.value = q;
+    const gg = a.createGain();
+    gg.gain.setValueAtTime(v, t); gg.gain.exponentialRampToValueAtTime(0.001, t + d);
+    nn.connect(bp); bp.connect(gg); gg.connect(comp); nn.start(t);
   }
-  // 4. 低頻衝擊波轟鳴
+  // 3. 金屬殼體的不協和泛音（鏗鏘餘韻）
+  const modes = [[612, .42, .55], [1043, .32, .45], [1587, .26, .38], [2231, .2, .32], [3069, .14, .26], [4122, .1, .2]];
+  for (const [f, v, d] of modes) {
+    const o = a.createOscillator(); o.type = "sine";
+    o.frequency.setValueAtTime(f * 1.012, t); o.frequency.exponentialRampToValueAtTime(f, t + .05);
+    const og = a.createGain();
+    og.gain.setValueAtTime(0, t); og.gain.linearRampToValueAtTime(v, t + 0.002); og.gain.exponentialRampToValueAtTime(0.001, t + d);
+    o.connect(og); og.connect(comp); o.start(t); o.stop(t + d + .05);
+  }
+  // 4. 低沉衝擊（彈指後的震波）
   const o = a.createOscillator(); o.type = "sine";
-  o.frequency.setValueAtTime(110, t + 0.01); o.frequency.exponentialRampToValueAtTime(26, t + 1.4);
+  o.frequency.setValueAtTime(85, t + .02); o.frequency.exponentialRampToValueAtTime(30, t + 1.1);
   const og = a.createGain();
-  og.gain.setValueAtTime(0, t); og.gain.linearRampToValueAtTime(1.4, t + 0.04); og.gain.exponentialRampToValueAtTime(0.001, t + 1.7);
-  o.connect(og); og.connect(comp); o.start(t); o.stop(t + 1.8);
-  // 5. 回音（空間感）
-  const dl = a.createDelay(1); dl.delayTime.value = 0.16;
-  const fb = a.createGain(); fb.gain.value = 0.3;
-  const wet = a.createGain(); wet.gain.value = 0.35;
-  pk.connect(dl); dl.connect(fb); fb.connect(dl); dl.connect(wet); wet.connect(comp);
+  og.gain.setValueAtTime(0, t); og.gain.linearRampToValueAtTime(.9, t + .05); og.gain.exponentialRampToValueAtTime(0.001, t + 1.3);
+  o.connect(og); og.connect(comp); o.start(t); o.stop(t + 1.4);
 }
 function dustSound(dur) {
   const a = ac(), t = a.currentTime;
@@ -595,80 +603,165 @@ function ik(bx, by, tx, ty, l1, l2, sg) {
 }
 function line(g, x1, y1, x2, y2) { g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); }
 
-/* 寫實金屬材質：顏色會微微帶到鏡頭畫面的環境光 */
+/* 寫實黑鋼材質 + 金色鑲邊 + 紅寶石（原創設計） */
 let envCol = [120, 120, 126];
-const LIGHT = { x: -0.62, y: -0.78 }; // 光源方向（左上）
+const LIGHT = { x: -0.62, y: -0.78 };
 const mixc = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k);
 const rgb = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
 const mul = (c, k) => c.map(v => Math.min(255, v * k));
 function steel(k) {
   const e = envCol;
   return {
-    dark: rgb(mul(mixc([12, 13, 16], e, .06), k)),
-    mid: rgb(mul(mixc([58, 62, 69], e, .14), k)),
-    lite: rgb(mul(mixc([138, 145, 155], e, .22), k)),
-    spec: rgb(mixc([246, 248, 252], e, .15)),
-    rim: rgb(mul(mixc([96, 104, 116], e, .35), k)),
-    line: rgb(mul([6, 7, 9], 1), .95)
+    dark: rgb(mul(mixc([7, 7, 9], e, .05), k)),
+    mid: rgb(mul(mixc([40, 42, 47], e, .12), k)),
+    lite: rgb(mul(mixc([108, 112, 120], e, .2), k)),
+    spec: rgb(mixc([232, 235, 240], e, .15)),
+    rim: rgb(mul(mixc([78, 84, 94], e, .3), k)),
+    line: "rgba(4,4,6,.95)"
   };
 }
+const GOLD = { dark: "#3e2a0a", mid: "#8f6a26", lite: "#d9b468", spec: "#fff3d2", line: "rgba(20,12,2,.9)" };
+let texPat = null;
+function brushed() {
+  if (texPat) return texPat;
+  const c = mk(160, 160), x = c.getContext("2d"), id = x.createImageData(160, 160);
+  for (let y = 0; y < 160; y++) {
+    let v = 128;
+    for (let i = 0; i < 160; i++) {
+      v += (Math.random() - .5) * 18; v = v * .92 + 128 * .08;
+      const n = v + (Math.random() - .5) * 26 + (hash(0, y, 3) - .5) * 60, o = (y * 160 + i) * 4;
+      id.data[o] = id.data[o + 1] = id.data[o + 2] = clamp(n, 0, 255); id.data[o + 3] = 255;
+    }
+  }
+  x.putImageData(id, 0, 0);
+  texPat = x.createPattern(c, "repeat");
+  return texPat;
+}
 function sphere(g, x, y, r, P, out = true) {
-  if (out) { g.fillStyle = P.line; g.beginPath(); g.arc(x, y, r + 1.6, 0, 6.283); g.fill(); }
-  const gr = g.createRadialGradient(x + LIGHT.x * r * .45, y + LIGHT.y * r * .45, r * .05, x, y, r);
-  gr.addColorStop(0, P.spec); gr.addColorStop(.22, P.lite); gr.addColorStop(.62, P.mid); gr.addColorStop(.9, P.dark); gr.addColorStop(1, P.rim);
+  if (out) { g.fillStyle = P.line; g.beginPath(); g.arc(x, y, r + 1.4, 0, 6.283); g.fill(); }
+  const gr = g.createRadialGradient(x + LIGHT.x * r * .45, y + LIGHT.y * r * .45, r * .04, x, y, r);
+  gr.addColorStop(0, P.spec); gr.addColorStop(.16, P.lite); gr.addColorStop(.55, P.mid); gr.addColorStop(.9, P.dark); gr.addColorStop(1, P.rim || P.dark);
   g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, 6.283); g.fill();
 }
-function cyl(g, x1, y1, x2, y2, r1, r2, P, bands) {
+function cyl(g, x1, y1, x2, y2, r1, r2, P, bands, trim) {
   const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L;
   let nx = -uy, ny = ux;
   if (nx * LIGHT.x + ny * LIGHT.y < 0) { nx = -nx; ny = -ny; }
-  const poly = (o) => {
+  const poly = (o, e = 0) => {
     g.beginPath();
-    g.moveTo(x1 + nx * (r1 + o), y1 + ny * (r1 + o)); g.lineTo(x2 + nx * (r2 + o), y2 + ny * (r2 + o));
-    g.lineTo(x2 - nx * (r2 + o), y2 - ny * (r2 + o)); g.lineTo(x1 - nx * (r1 + o), y1 - ny * (r1 + o)); g.closePath();
+    g.moveTo(x1 + nx * (r1 + o) - ux * e, y1 + ny * (r1 + o) - uy * e); g.lineTo(x2 + nx * (r2 + o) + ux * e, y2 + ny * (r2 + o) + uy * e);
+    g.lineTo(x2 - nx * (r2 + o) + ux * e, y2 - ny * (r2 + o) + uy * e); g.lineTo(x1 - nx * (r1 + o) - ux * e, y1 - ny * (r1 + o) - uy * e); g.closePath();
   };
-  // 外框
-  g.fillStyle = P.line; poly(1.6); g.fill();
-  // 圓柱明暗
+  g.fillStyle = P.line; poly(1.4, 1); g.fill();
   const r = Math.max(r1, r2), cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
   const gr = g.createLinearGradient(cx + nx * r, cy + ny * r, cx - nx * r, cy - ny * r);
-  gr.addColorStop(0, P.rim); gr.addColorStop(.1, P.lite); gr.addColorStop(.24, P.spec); gr.addColorStop(.36, P.lite);
-  gr.addColorStop(.62, P.mid); gr.addColorStop(.88, P.dark); gr.addColorStop(1, P.rim);
+  gr.addColorStop(0, P.rim); gr.addColorStop(.09, P.lite); gr.addColorStop(.2, P.spec); gr.addColorStop(.3, P.lite);
+  gr.addColorStop(.58, P.mid); gr.addColorStop(.86, P.dark); gr.addColorStop(1, P.rim);
   g.fillStyle = gr; poly(0); g.fill();
-  // 關節處陰影
   const ao = g.createLinearGradient(x1, y1, x2, y2);
-  ao.addColorStop(0, "rgba(0,0,0,.5)"); ao.addColorStop(.22, "rgba(0,0,0,0)"); ao.addColorStop(.78, "rgba(0,0,0,0)"); ao.addColorStop(1, "rgba(0,0,0,.4)");
+  ao.addColorStop(0, "rgba(0,0,0,.55)"); ao.addColorStop(.2, "rgba(0,0,0,0)"); ao.addColorStop(.8, "rgba(0,0,0,0)"); ao.addColorStop(1, "rgba(0,0,0,.45)");
   g.fillStyle = ao; poly(0); g.fill();
-  // 護甲接縫（斜面）
   for (const t of (bands || [])) {
     const px = x1 + dx * t, py = y1 + dy * t, rr = lerp(r1, r2, t);
-    g.lineWidth = 1.8; g.strokeStyle = "rgba(0,0,0,.75)";
+    g.lineWidth = 2; g.strokeStyle = "rgba(0,0,0,.8)";
     line(g, px + nx * rr, py + ny * rr, px - nx * rr, py - ny * rr);
-    g.lineWidth = 1; g.strokeStyle = "rgba(255,255,255,.28)";
-    line(g, px + nx * rr + ux * 1.6, py + ny * rr + uy * 1.6, px - nx * rr + ux * 1.6, py - ny * rr + uy * 1.6);
+    g.lineWidth = .9; g.strokeStyle = trim ? "rgba(217,180,104,.75)" : "rgba(255,255,255,.25)";
+    line(g, px + nx * rr + ux * 1.7, py + ny * rr + uy * 1.7, px - nx * rr + ux * 1.7, py - ny * rr + uy * 1.7);
   }
+}
+function ring(g, x, y, r, ang) { // 關節金屬環
+  g.save(); g.translate(x, y); g.rotate(ang);
+  g.fillStyle = "rgba(4,4,6,.95)"; g.beginPath(); g.ellipse(0, 0, r + 1.2, r * .26 + 1.2, 0, 0, 6.283); g.fill();
+  const gr = g.createLinearGradient(-r, 0, r, 0);
+  gr.addColorStop(0, GOLD.lite); gr.addColorStop(.25, GOLD.spec); gr.addColorStop(.5, GOLD.mid); gr.addColorStop(1, GOLD.dark);
+  g.fillStyle = gr; g.beginPath(); g.ellipse(0, 0, r, r * .26, 0, 0, 6.283); g.fill();
+  g.restore();
 }
 function drawFinger(g, p, r, k) {
   const P = steel(k);
-  cyl(g, p[0], p[1], p[2], p[3], r, r * .93, P, [.45]);
-  cyl(g, p[2], p[3], p[4], p[5], r * .9, r * .8, P, [.5]);
-  sphere(g, p[2], p[3], r * .97, P);
-  sphere(g, p[4], p[5], r * .8, P);
+  cyl(g, p[0], p[1], p[2], p[3], r, r * .95, P, [.5]);
+  cyl(g, p[2], p[3], p[4], p[5], r * .92, r * .78, P, [.45]);
+  ring(g, p[2], p[3], r * 1.02, Math.atan2(p[3] - p[1], p[2] - p[0]) + Math.PI / 2);
+  sphere(g, p[4], p[5], r * .78, P);
 }
 function rivet(g, x, y, r, P) { sphere(g, x, y, r, P, false); g.strokeStyle = "rgba(0,0,0,.6)"; g.lineWidth = .8; g.beginPath(); g.arc(x, y, r, 0, 6.283); g.stroke(); }
-function bevel(g, pts, close) {
+function bevel(g, pts, close, gold) {
   const path = () => { g.beginPath(); g.moveTo(pts[0][0], pts[0][1]); for (const q of pts.slice(1)) g.lineTo(q[0], q[1]); if (close) g.closePath(); };
-  g.lineWidth = 2.2; g.strokeStyle = "rgba(0,0,0,.7)"; path(); g.stroke();
-  g.save(); g.translate(.9, 1.3); g.lineWidth = 1; g.strokeStyle = "rgba(255,255,255,.22)"; path(); g.stroke(); g.restore();
+  g.lineWidth = 2.4; g.strokeStyle = "rgba(0,0,0,.75)"; path(); g.stroke();
+  g.save(); g.translate(.9, 1.3); g.lineWidth = gold ? 1.3 : 1; g.strokeStyle = gold ? "rgba(217,180,104,.85)" : "rgba(255,255,255,.2)"; path(); g.stroke(); g.restore();
+}
+/* 寶石：金色爪鑲 + 切面 + 星芒反光 */
+function gem(g, x, y, rx, ry, rot, glow, t) {
+  g.save(); g.translate(x, y); g.rotate(rot);
+  // 金色底座
+  g.fillStyle = GOLD.line; g.beginPath(); g.ellipse(0, 0, rx + 4.2, ry + 4.2, 0, 0, 6.283); g.fill();
+  let gr = g.createLinearGradient(-rx, -ry, rx, ry);
+  gr.addColorStop(0, GOLD.spec); gr.addColorStop(.3, GOLD.lite); gr.addColorStop(.65, GOLD.mid); gr.addColorStop(1, GOLD.dark);
+  g.fillStyle = gr; g.beginPath(); g.ellipse(0, 0, rx + 3.2, ry + 3.2, 0, 0, 6.283); g.fill();
+  g.fillStyle = "rgba(10,2,2,.95)"; g.beginPath(); g.ellipse(0, 0, rx + .6, ry + .6, 0, 0, 6.283); g.fill();
+  // 爪
+  for (let k = 0; k < 4; k++) {
+    const a = k * Math.PI / 2 + Math.PI / 4;
+    sphere(g, Math.cos(a) * (rx + 1.5), Math.sin(a) * (ry + 1.5), 2, GOLD, false);
+  }
+  // 寶石本體
+  gr = g.createRadialGradient(-rx * .25, -ry * .3, 0, 0, 0, Math.max(rx, ry));
+  gr.addColorStop(0, "#ff6a78"); gr.addColorStop(.35, "#c3121f"); gr.addColorStop(.75, "#5a0309"); gr.addColorStop(1, "#220003");
+  g.fillStyle = gr; g.beginPath(); g.ellipse(0, 0, rx, ry, 0, 0, 6.283); g.fill();
+  // 切面
+  g.save(); g.beginPath(); g.ellipse(0, 0, rx, ry, 0, 0, 6.283); g.clip();
+  g.lineWidth = .7;
+  const N = 8;
+  for (let k = 0; k < N; k++) {
+    const a = k / N * 6.283, b = (k + .5) / N * 6.283;
+    g.strokeStyle = k % 2 ? "rgba(255,180,190,.32)" : "rgba(40,0,5,.5)";
+    line(g, Math.cos(a) * rx * .42, Math.sin(a) * ry * .42, Math.cos(a) * rx, Math.sin(a) * ry);
+    line(g, Math.cos(a) * rx * .42, Math.sin(a) * ry * .42, Math.cos(b) * rx * .42, Math.sin(b) * ry * .42);
+  }
+  const sh = g.createLinearGradient(-rx, -ry, rx * .2, ry * .2);
+  sh.addColorStop(0, "rgba(255,255,255,.35)"); sh.addColorStop(.5, "rgba(255,255,255,0)");
+  g.fillStyle = sh; g.fillRect(-rx, -ry, rx * 2, ry * 2);
+  g.restore();
+  // 高光
+  g.fillStyle = "rgba(255,245,245,.95)";
+  g.beginPath(); g.ellipse(-rx * .35, -ry * .42, rx * .18, ry * .1, -.5, 0, 6.283); g.fill();
+  // 閃爍星芒 + 蓄力發光
+  const tw = .35 + .65 * Math.max(0, Math.sin(t * 2.1 + x * .3));
+  const gl = Math.max(glow, tw * .25);
+  g.globalCompositeOperation = "lighter";
+  const hg = g.createRadialGradient(0, 0, 0, 0, 0, Math.max(rx, ry) * (1.6 + glow * 1.6));
+  hg.addColorStop(0, `rgba(255,60,70,${.25 + glow * .55})`); hg.addColorStop(1, "rgba(255,0,20,0)");
+  g.fillStyle = hg; g.beginPath(); g.arc(0, 0, Math.max(rx, ry) * (1.6 + glow * 1.6), 0, 6.283); g.fill();
+  const sx = -rx * .35, sy = -ry * .42, L = (4 + gl * 10);
+  g.strokeStyle = `rgba(255,255,255,${gl})`; g.lineWidth = .8;
+  line(g, sx - L, sy, sx + L, sy); line(g, sx, sy - L, sx, sy + L);
+  g.restore();
+}
+function filigree(g, cx, cy) {
+  const curls = [
+    [[cx - 14, cy - 18], [cx - 34, cy - 30], [cx - 40, cy - 6], [cx - 28, cy - 4]],
+    [[cx + 14, cy - 18], [cx + 32, cy - 32], [cx + 40, cy - 8], [cx + 28, cy - 6]],
+    [[cx - 14, cy + 18], [cx - 30, cy + 34], [cx - 44, cy + 14], [cx - 32, cy + 10]],
+    [[cx + 14, cy + 18], [cx + 30, cy + 36], [cx + 42, cy + 16], [cx + 30, cy + 12]]
+  ];
+  for (const [a, b, c, d] of curls) {
+    for (const [w, col, o] of [[3, "rgba(0,0,0,.7)", 0], [1.5, GOLD.lite, -.6]]) {
+      g.lineWidth = w; g.strokeStyle = col; g.beginPath();
+      g.moveTo(a[0] + o, a[1] + o); g.bezierCurveTo(b[0] + o, b[1] + o, c[0] + o, c[1] + o, d[0] + o, d[1] + o); g.stroke();
+    }
+    sphere(g, d[0], d[1], 1.8, GOLD, false);
+  }
 }
 function mixPose(A, B, k) {
   const o = {};
   for (const n of ["index", "middle", "ring", "pinky"]) o[n] = [lerp(A[n][0], B[n][0], k), lerp(A[n][1], B[n][1], k)];
   return o;
 }
-let snapPt = { x: 0, y: 0 };
-function drawGlove(g, st) {
-  const s = S;
+let snapPt = { x: 0, y: 0 }, gC = null, gX = null;
+function drawGlove(out, st) {
+  if (!gC || gC.width !== W || gC.height !== H) { gC = mk(W, H); gX = gC.getContext("2d"); }
+  const g = gX; g.clearRect(0, 0, W, H);
+  const s = S, t = now();
   const ax = W - 92 * s, ay = H - 150 * s + (1 - st.raise) * 230 * s;
   g.save();
   g.translate(ax + (st.charge > 0 ? (Math.random() - .5) * st.charge * 3 * s : 0), ay);
@@ -684,113 +777,113 @@ function drawGlove(g, st) {
   if (st.snap > 0) tg = [lerp(tPre[0], tPost[0], st.snap), lerp(tPre[1], tPost[1], st.snap)];
   const th = ik(-54, -4, tg[0], tg[1], 56, 50, -1);
   const glow = clamp(st.charge * 0.9 + st.flash, 0, 1);
-  const P = steel(1), Pb = steel(.72);
+  const P = steel(1);
 
-  // 落在畫面上的柔和陰影
-  const sh = g.createRadialGradient(20, 40, 20, 20, 40, 190);
-  sh.addColorStop(0, "rgba(0,0,0,.38)"); sh.addColorStop(1, "rgba(0,0,0,0)");
-  g.fillStyle = sh; g.fillRect(-200, -160, 420, 520);
+  // 前臂護甲
+  const arm = [[-40, 72], [36, 72], [58, 340], [-62, 340]];
+  const armPath = () => { g.beginPath(); arm.forEach((q, i) => g[i ? "lineTo" : "moveTo"](q[0], q[1])); g.closePath(); };
+  g.save(); g.lineWidth = 3; g.strokeStyle = P.line; armPath(); g.stroke(); g.restore();
+  let gr = g.createLinearGradient(-62, 0, 58, 0);
+  gr.addColorStop(0, P.rim); gr.addColorStop(.08, P.lite); gr.addColorStop(.18, P.spec); gr.addColorStop(.3, P.lite);
+  gr.addColorStop(.58, P.mid); gr.addColorStop(.88, P.dark); gr.addColorStop(1, P.rim);
+  g.fillStyle = gr; armPath(); g.fill();
+  for (const x of [-30, -12, 6, 22]) bevel(g, [[x, 112], [x * 1.25, 340]]);
+  bevel(g, [[-44, 112], [42, 112]], false, true);
+  g.save(); armPath(); g.clip();
+  const ao = g.createLinearGradient(0, 72, 0, 140);
+  ao.addColorStop(0, "rgba(0,0,0,.6)"); ao.addColorStop(1, "rgba(0,0,0,0)");
+  g.fillStyle = ao; g.fillRect(-70, 72, 140, 70); g.restore();
 
-  // 前臂護甲（帶縱向凹槽）
-  const arm = [[-38, 72], [34, 72], [56, 340], [-60, 340]];
-  g.fillStyle = P.line; g.beginPath(); arm.forEach((q, i) => g[i ? "lineTo" : "moveTo"](q[0] + (i % 3 ? 1.6 : -1.6), q[1])); g.closePath(); g.fill();
-  let gr = g.createLinearGradient(-60, 0, 56, 0);
-  gr.addColorStop(0, P.rim); gr.addColorStop(.08, P.lite); gr.addColorStop(.2, P.spec); gr.addColorStop(.34, P.lite);
-  gr.addColorStop(.6, P.mid); gr.addColorStop(.9, P.dark); gr.addColorStop(1, P.rim);
-  g.fillStyle = gr; g.beginPath(); arm.forEach((q, i) => g[i ? "lineTo" : "moveTo"](q[0], q[1])); g.closePath(); g.fill();
-  for (const x of [-30, -14, 2, 18]) bevel(g, [[x, 100], [x * 1.25, 340]]);
-  bevel(g, [[-42, 150], [40, 150]]);
-  const ao = g.createLinearGradient(0, 72, 0, 130);
-  ao.addColorStop(0, "rgba(0,0,0,.55)"); ao.addColorStop(1, "rgba(0,0,0,0)");
-  g.save(); g.beginPath(); arm.forEach((q, i) => g[i ? "lineTo" : "moveTo"](q[0], q[1])); g.closePath(); g.clip();
-  g.fillStyle = ao; g.fillRect(-60, 72, 120, 60); g.restore();
+  drawFinger(g, P2.pinky, FING.pinky.r, .6);
+  drawFinger(g, P2.ring, FING.ring.r, .72);
 
-  drawFinger(g, P2.pinky, FING.pinky.r, .62);
-  drawFinger(g, P2.ring, FING.ring.r, .75);
-
-  // 手背主甲板
+  // 手背甲板
   const palm = () => {
     g.beginPath();
     g.moveTo(-50, -62); g.quadraticCurveTo(-10, -76, 28, -56); g.lineTo(44, 10);
     g.quadraticCurveTo(48, 60, 30, 82); g.lineTo(-36, 82);
     g.quadraticCurveTo(-60, 42, -63, 0); g.quadraticCurveTo(-66, -40, -50, -62); g.closePath();
   };
-  g.save(); g.lineWidth = 3.4; g.strokeStyle = P.line; palm(); g.stroke(); g.restore();
+  g.save(); g.lineWidth = 3.2; g.strokeStyle = P.line; palm(); g.stroke(); g.restore();
   gr = g.createLinearGradient(-66, -40, 48, 60);
-  gr.addColorStop(0, P.lite); gr.addColorStop(.25, P.mid); gr.addColorStop(.7, P.dark); gr.addColorStop(1, P.rim);
+  gr.addColorStop(0, P.lite); gr.addColorStop(.22, P.mid); gr.addColorStop(.7, P.dark); gr.addColorStop(1, P.rim);
   g.fillStyle = gr; palm(); g.fill();
   g.save(); palm(); g.clip();
-  let hl = g.createRadialGradient(-34, -26, 2, -34, -26, 58);
-  hl.addColorStop(0, P.spec); hl.addColorStop(.25, "rgba(255,255,255,.25)"); hl.addColorStop(1, "rgba(255,255,255,0)");
-  g.globalAlpha = .55; g.fillStyle = hl; g.fillRect(-70, -80, 120, 170); g.globalAlpha = 1;
-  // 指根陰影
+  const hl = g.createRadialGradient(-36, -28, 2, -36, -28, 52);
+  hl.addColorStop(0, "rgba(255,255,255,.55)"); hl.addColorStop(.3, "rgba(255,255,255,.14)"); hl.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = hl; g.fillRect(-70, -80, 120, 170);
   const top = g.createLinearGradient(0, -74, 0, -40);
-  top.addColorStop(0, "rgba(0,0,0,.6)"); top.addColorStop(1, "rgba(0,0,0,0)");
+  top.addColorStop(0, "rgba(0,0,0,.65)"); top.addColorStop(1, "rgba(0,0,0,0)");
   g.fillStyle = top; g.fillRect(-70, -80, 120, 40);
-  // 刮痕
-  g.strokeStyle = "rgba(255,255,255,.13)"; g.lineWidth = .7;
-  for (let i = 0; i < 14; i++) {
-    const a = hash(i, 3, 7) * 100 - 55, b = hash(i, 5, 7) * 120 - 50, l = 6 + hash(i, 9, 7) * 14;
+  g.strokeStyle = "rgba(255,255,255,.12)"; g.lineWidth = .6;
+  for (let i = 0; i < 18; i++) {
+    const a = hash(i, 3, 7) * 100 - 55, b = hash(i, 5, 7) * 120 - 50, l = 5 + hash(i, 9, 7) * 14;
     line(g, a, b, a + l * .9, b + l * .3);
   }
   g.restore();
-  // 指節護板
-  const kp = [[-54, -58], [-12, -70], [26, -54], [30, -36], [-10, -48], [-56, -36]];
+  // 指節護板（金邊）
+  const kp = [[-54, -58], [-12, -70], [26, -54], [30, -38], [-10, -50], [-56, -38]];
   g.fillStyle = P.line; g.beginPath(); kp.forEach((q, i) => g[i ? "lineTo" : "moveTo"](q[0], q[1] - 1.5)); g.closePath(); g.fill();
-  gr = g.createLinearGradient(0, -70, 0, -36);
-  gr.addColorStop(0, P.spec); gr.addColorStop(.3, P.lite); gr.addColorStop(1, P.dark);
+  gr = g.createLinearGradient(0, -70, 0, -38);
+  gr.addColorStop(0, P.spec); gr.addColorStop(.28, P.lite); gr.addColorStop(1, P.dark);
   g.fillStyle = gr; g.beginPath(); kp.forEach((q, i) => g[i ? "lineTo" : "moveTo"](q[0], q[1])); g.closePath(); g.fill();
-  bevel(g, kp, true);
-  for (const [x, y] of [[-46, -46], [-12, -56], [20, -44]]) rivet(g, x, y, 2.6, P);
-  // 甲板分割線
-  bevel(g, [[-60, 4], [-20, -8], [42, 2]]);
-  bevel(g, [[-58, 46], [44, 52]]);
-  bevel(g, [[-20, -8], [-24, 46]]);
-  // 中央凹陷的六角飾板（蓄力時透出微光）
-  const cx = -6, cy = 18, R = 14;
-  const hex = (rr) => { g.beginPath(); for (let k = 0; k < 6; k++) { const a = k * Math.PI / 3 + Math.PI / 6; g[k ? "lineTo" : "moveTo"](cx + Math.cos(a) * rr, cy + Math.sin(a) * rr); } g.closePath(); };
-  hex(R + 2); g.fillStyle = P.line; g.fill();
-  gr = g.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
-  gr.addColorStop(0, P.dark); gr.addColorStop(.6, P.mid); gr.addColorStop(1, P.lite);
-  hex(R); g.fillStyle = gr; g.fill();
-  if (glow > 0.01) {
-    g.save(); g.globalCompositeOperation = "lighter";
-    const gg = g.createRadialGradient(cx, cy, 0, cx, cy, R * 2.4);
-    gg.addColorStop(0, `rgba(255,236,200,${glow})`); gg.addColorStop(.3, `rgba(255,150,60,${glow * .6})`); gg.addColorStop(1, "rgba(255,90,20,0)");
-    g.fillStyle = gg; g.beginPath(); g.arc(cx, cy, R * 2.4, 0, 6.283); g.fill(); g.restore();
-  }
-  hex(R * .55); g.fillStyle = P.line; g.fill();
-  for (let k = 0; k < 6; k++) { const a = k * Math.PI / 3 + Math.PI / 6; rivet(g, cx + Math.cos(a) * (R - 3.5), cy + Math.sin(a) * (R - 3.5), 1.4, P); }
+  bevel(g, kp, true, true);
+  for (const [x, y] of [[-46, -48], [-12, -58], [20, -46]]) rivet(g, x, y, 2.4, GOLD);
+  // 金色鑲邊分割線
+  bevel(g, [[-61, 50], [44, 54]], false, true);
+  bevel(g, [[-62, -24], [-50, -30]], false);
+  // 手背中央：大顆紅寶石 + 金色捲紋
+  filigree(g, -8, 14);
+  gem(g, -8, 14, 11, 16, -0.1, glow, t);
 
-  // 腕環
-  g.fillStyle = P.line; g.beginPath(); g.roundRect ? g.roundRect(-48, 68, 94, 26, 7) : g.rect(-48, 68, 94, 26); g.fill();
-  gr = g.createLinearGradient(0, 70, 0, 92);
-  gr.addColorStop(0, P.spec); gr.addColorStop(.25, P.lite); gr.addColorStop(.6, P.mid); gr.addColorStop(1, P.dark);
-  g.fillStyle = gr; g.beginPath(); g.roundRect ? g.roundRect(-46, 70, 90, 22, 6) : g.rect(-46, 70, 90, 22); g.fill();
-  for (const x of [-34, -12, 10, 32]) rivet(g, x, 81, 2.8, P);
+  // 腕環：金色護圈 + 一排小寶石
+  g.fillStyle = GOLD.line; g.beginPath(); g.roundRect ? g.roundRect(-49, 67, 96, 28, 7) : g.rect(-49, 67, 96, 28); g.fill();
+  gr = g.createLinearGradient(0, 69, 0, 93);
+  gr.addColorStop(0, GOLD.spec); gr.addColorStop(.2, GOLD.lite); gr.addColorStop(.55, GOLD.mid); gr.addColorStop(1, GOLD.dark);
+  g.fillStyle = gr; g.beginPath(); g.roundRect ? g.roundRect(-47, 69, 92, 24, 6) : g.rect(-47, 69, 92, 24); g.fill();
+  g.strokeStyle = "rgba(60,40,10,.8)"; g.lineWidth = .8;
+  for (let x = -44; x < 44; x += 4) line(g, x, 90, x + 2, 93);
+  for (const x of [-30, -4, 22]) gem(g, x, 81, 4.6, 4.6, 0, glow * .7, t + x);
 
-  drawFinger(g, P2.middle, FING.middle.r, .92);
+  drawFinger(g, P2.middle, FING.middle.r, .9);
   drawFinger(g, P2.index, FING.index.r, 1);
-  // 拇指：根部肌肉護甲 + 兩節
+  // 拇指
   sphere(g, -54, -2, 17, P);
   const PT = steel(1.05);
   cyl(g, th[0], th[1], th[2], th[3], 14, 12.5, PT, [.5]);
   cyl(g, th[2], th[3], th[4], th[5], 12, 10.5, PT, [.55]);
-  sphere(g, th[2], th[3], 12.8, PT);
+  ring(g, th[2], th[3], 13, Math.atan2(th[3] - th[1], th[2] - th[0]) + Math.PI / 2);
   sphere(g, th[4], th[5], 10.5, PT);
-
-  // 彈指瞬間的火花
-  if (st.flash > 0) {
-    g.save(); g.globalCompositeOperation = "lighter";
-    const fr = 30 * (1.2 - st.flash);
-    const sp = g.createRadialGradient(tPre[0], tPre[1], 0, tPre[0], tPre[1], fr);
-    sp.addColorStop(0, `rgba(255,255,255,${st.flash})`); sp.addColorStop(.4, `rgba(255,200,140,${st.flash * .6})`); sp.addColorStop(1, "rgba(255,120,40,0)");
-    g.fillStyle = sp; g.beginPath(); g.arc(tPre[0], tPre[1], fr, 0, 6.283); g.fill(); g.restore();
-  }
 
   const m = g.getTransform(), q = m.transformPoint(new DOMPoint(tPre[0], tPre[1]));
   snapPt = { x: q.x, y: q.y };
+
+  // 拉絲金屬紋理（只疊在手套上）
+  g.globalCompositeOperation = "source-atop"; g.globalAlpha = .16;
+  g.fillStyle = brushed(); g.fillRect(-120, -200, 300, 560);
+  g.globalAlpha = 1; g.globalCompositeOperation = "source-over";
+
+  // 彈指火花
+  if (st.flash > 0) {
+    g.globalCompositeOperation = "lighter";
+    const fr = 30 * (1.2 - st.flash);
+    const sp = g.createRadialGradient(tPre[0], tPre[1], 0, tPre[0], tPre[1], fr);
+    sp.addColorStop(0, `rgba(255,255,255,${st.flash})`); sp.addColorStop(.4, `rgba(255,190,150,${st.flash * .6})`); sp.addColorStop(1, "rgba(255,60,40,0)");
+    g.fillStyle = sp; g.beginPath(); g.arc(tPre[0], tPre[1], fr, 0, 6.283); g.fill();
+    g.globalCompositeOperation = "source-over";
+  }
   g.restore();
+
+  // 投影 + 合成到畫面
+  if (!drawGlove.sc || drawGlove.sc.width !== W || drawGlove.sc.height !== H) { drawGlove.sc = mk(W, H); drawGlove.sx = drawGlove.sc.getContext("2d"); }
+  const sx = drawGlove.sx;
+  sx.globalCompositeOperation = "copy"; sx.drawImage(gC, 0, 0);
+  sx.globalCompositeOperation = "source-in"; sx.fillStyle = "#000"; sx.fillRect(0, 0, W, H);
+  sx.globalCompositeOperation = "source-over";
+  out.save(); out.globalAlpha = .32;
+  out.drawImage(drawGlove.sc, 9 * s, 13 * s); out.globalAlpha = .18; out.drawImage(drawGlove.sc, 16 * s, 22 * s);
+  out.restore();
+  out.drawImage(gC, 0, 0);
 }
 function sampleEnv() {
   if (!sampleEnv.c) { sampleEnv.c = mk(4, 4); sampleEnv.x = sampleEnv.c.getContext("2d", { willReadFrequently: true }); }
