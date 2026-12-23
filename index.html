@@ -456,17 +456,78 @@ function small(k) {
   if (!smalls[k]) smalls[k] = mk(Math.max(1, Math.ceil(W / k)), Math.max(1, Math.ceil(H / k)));
   return smalls[k];
 }
+/* 背景修補：被人擋住、從沒看過的地方，用左右上下的背景「鏡像延伸」補出來 */
+let inC = null, inX = null, inOut = null;
 function fillHoles() {
-  fctx.globalCompositeOperation = "copy"; fctx.drawImage(plate, 0, 0);
-  fctx.globalCompositeOperation = "destination-over";
-  fctx.imageSmoothingEnabled = true;
-  for (const k of [4, 8, 16, 32, 64, 128]) {
-    const s = small(k), sc = s.getContext("2d");
-    sc.clearRect(0, 0, s.width, s.height); sc.drawImage(plate, 0, 0, s.width, s.height);
-    fctx.drawImage(s, 0, 0, W, H);
+  const lw = Math.min(320, W), lh = Math.round(H * lw / W);
+  if (!inC || inC.width !== lw || inC.height !== lh) {
+    inC = mk(lw, lh); inX = inC.getContext("2d", { willReadFrequently: true });
+    inOut = mk(lw, lh);
   }
-  fctx.fillStyle = "#555"; fctx.fillRect(0, 0, W, H);
+  inX.globalCompositeOperation = "copy"; inX.imageSmoothingEnabled = true;
+  inX.drawImage(plate, 0, 0, lw, lh);
+  const id = inX.getImageData(0, 0, lw, lh), d = id.data, N = lw * lh;
+  const known = new Uint8Array(N);
+  let nk = 0;
+  for (let i = 0; i < N; i++) if (d[i * 4 + 3] > 200) { known[i] = 1; nk++; }
+  if (nk < N * 0.05) { // 幾乎沒看過背景：退回模糊填色
+    fctx.globalCompositeOperation = "copy"; fctx.drawImage(cam, 0, 0, W, H);
+    fctx.globalCompositeOperation = "source-over"; fctx.drawImage(plate, 0, 0); return;
+  }
+  // 橫向與縱向各算一次，依空洞寬度加權混合
+  const H3 = new Float32Array(N * 3), Hw = new Float32Array(N), V3 = new Float32Array(N * 3), Vw = new Float32Array(N);
+  const pick = (dst, wdst, o, i, a, b, len) => { // 從 a、b 兩側鏡像取樣
+    let r = 0, g = 0, bl = 0, w = 0;
+    if (a >= 0) { r += d[a * 4] * (1 - o); g += d[a * 4 + 1] * (1 - o); bl += d[a * 4 + 2] * (1 - o); w += 1 - o; }
+    if (b >= 0) { r += d[b * 4] * o; g += d[b * 4 + 1] * o; bl += d[b * 4 + 2] * o; w += o; }
+    if (w > 0) { dst[i * 3] = r / w; dst[i * 3 + 1] = g / w; dst[i * 3 + 2] = bl / w; wdst[i] = 1 / len; }
+  };
+  for (let y = 0; y < lh; y++) {
+    let x = 0;
+    while (x < lw) {
+      if (known[y * lw + x]) { x++; continue; }
+      let a = x; while (x < lw && !known[y * lw + x]) x++; const b = x, L = b - a;
+      if (a === 0 && b === lw) continue;
+      for (let k = a; k < b; k++) {
+        const dl = k - a + 1, dr = b - k;
+        let xl = a - dl, xr = b - 1 + dr;
+        if (a === 0) xl = -1; else { if (xl < 0 || !known[y * lw + xl]) xl = a - 1; }
+        if (b === lw) xr = -1; else { if (xr >= lw || !known[y * lw + xr]) xr = b; }
+        const o = a === 0 ? 1 : b === lw ? 0 : dl / (L + 1);
+        pick(H3, Hw, o, y * lw + k, xl >= 0 ? y * lw + xl : -1, xr >= 0 ? y * lw + xr : -1, (a === 0 || b === lw) ? L * 2 : L);
+      }
+    }
+  }
+  for (let x = 0; x < lw; x++) {
+    let y = 0;
+    while (y < lh) {
+      if (known[y * lw + x]) { y++; continue; }
+      let a = y; while (y < lh && !known[y * lw + x]) y++; const b = y, L = b - a;
+      if (a === 0 && b === lh) continue;
+      for (let k = a; k < b; k++) {
+        const dt = k - a + 1, db = b - k;
+        let yt = a - dt, yb = b - 1 + db;
+        if (a === 0) yt = -1; else { if (yt < 0 || !known[yt * lw + x]) yt = a - 1; }
+        if (b === lh) yb = -1; else { if (yb >= lh || !known[yb * lw + x]) yb = b; }
+        const o = a === 0 ? 1 : b === lh ? 0 : dt / (L + 1);
+        pick(V3, Vw, o, k * lw + x, yt >= 0 ? yt * lw + x : -1, yb >= 0 ? yb * lw + x : -1, (a === 0 || b === lh) ? L * 14 : L * 5);
+      }
+    }
+  }
+  for (let i = 0; i < N; i++) {
+    if (known[i]) { d[i * 4 + 3] = 255; continue; }
+    const wh = Hw[i], wv = Vw[i], s = wh + wv;
+    if (s > 0) {
+      const gn = (Math.random() - .5) * 10;
+      for (let c = 0; c < 3; c++) d[i * 4 + c] = (H3[i * 3 + c] * wh + V3[i * 3 + c] * wv) / s + gn;
+    }
+    d[i * 4 + 3] = 255;
+  }
+  inOut.getContext("2d").putImageData(id, 0, 0);
+  fctx.globalCompositeOperation = "copy"; fctx.imageSmoothingEnabled = true;
+  fctx.drawImage(inOut, 0, 0, W, H);
   fctx.globalCompositeOperation = "source-over";
+  fctx.drawImage(plate, 0, 0); // 看過的地方用清晰原圖
 }
 
 /* ---------------- 消散 ---------------- */
@@ -502,7 +563,7 @@ function startDissolve(t) {
     const i = y * lw + x, a = src[i * 4 + 3];
     dm.data[i * 4] = dm.data[i * 4 + 1] = dm.data[i * 4 + 2] = 255;
     dm.data[i * 4 + 3] = a;
-    if (a > 90) {
+    if (a > 16) {
       idx.push(i);
       thr.push(0.62 * fbm(x / lw * 5, y / lh * 5, sd) + 0.38 * (1 - x / lw) + Math.random() * 0.06);
     }
@@ -1072,7 +1133,7 @@ function frame() {
   if (hasMask && fc % 2 === 0) updatePlate();
   if (erased && hasMask) {
     if (fc % 6 === 0) fillHoles();
-    pctx.globalCompositeOperation = "copy"; pctx.drawImage(dil, 0, 0, W, H);
+    pctx.globalCompositeOperation = "copy"; pctx.drawImage(dil, 0, 0, W, H); pctx.globalCompositeOperation = "source-over"; pctx.drawImage(dil, 0, 0, W, H); pctx.drawImage(dil, 0, 0, W, H);
     pctx.globalCompositeOperation = "source-in"; pctx.drawImage(fillC, 0, 0);
     pctx.globalCompositeOperation = "source-over";
     ctx.drawImage(pf, 0, 0);
